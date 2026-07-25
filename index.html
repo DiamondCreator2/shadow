@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Shadow Fish Explorer - Ultimate Edition</title>
+    <title>Shadow Fish Explorer - The Deep Trench</title>
     <style>
         body, html {
             margin: 0;
@@ -66,7 +66,7 @@
         <div id="scoreDisplay">Light Collected: 0</div>
     </div>
     
-    <div id="controlsHelp">Tap and drag to swim (Enables Audio)</div>
+    <div id="controlsHelp">Tap and drag to explore the deep trench... (Enables Audio)</div>
 
     <canvas id="gameCanvas"></canvas>
 
@@ -76,10 +76,11 @@
         const scoreDisplay = document.getElementById('scoreDisplay');
         const controlsHelp = document.getElementById('controlsHelp');
 
-        // --- Game State & World ---
+        // --- Game State & World Geometry ---
         let width, height;
+        
         const WORLD_WIDTH = 4000;
-        const WORLD_HEIGHT = 3400; 
+        const WORLD_HEIGHT = 4500; 
         
         const surfaceBaseY = 1800;
         const shaftLeftX = 1800;
@@ -88,6 +89,9 @@
         const caveFloorBaseY = 3100;
         const caveLeftX = 800;
         const caveRightX = 3200;
+        
+        const deepShaftLeftX = 2800;
+        const deepFloorBaseY = 4200;
 
         let score = 0;
         let time = 0;
@@ -96,16 +100,18 @@
         // Camera
         const camera = { x: 0, y: 0, targetX: 0, targetY: 0, ease: 0.05 };
 
-        // Terrain Geometry
+        // Terrain Geometry Lookup Tables
         let terrainOutline = [];
         const bounds = {
             surface: new Float32Array(WORLD_WIDTH + 1).fill(surfaceBaseY),
             caveCeil: new Float32Array(WORLD_WIDTH + 1).fill(caveCeilingBaseY),
             caveFloor: new Float32Array(WORLD_WIDTH + 1).fill(caveFloorBaseY),
+            deepFloor: new Float32Array(WORLD_WIDTH + 1).fill(deepFloorBaseY),
             shaftL: new Float32Array(WORLD_HEIGHT + 1).fill(shaftLeftX),
             shaftR: new Float32Array(WORLD_HEIGHT + 1).fill(shaftRightX),
             caveL: new Float32Array(WORLD_HEIGHT + 1).fill(caveLeftX),
-            caveR: new Float32Array(WORLD_HEIGHT + 1).fill(caveRightX),
+            deepShaftL: new Float32Array(WORLD_HEIGHT + 1).fill(deepShaftLeftX),
+            caveR: new Float32Array(WORLD_HEIGHT + 1).fill(caveRightX)
         };
 
         // Entities
@@ -121,7 +127,7 @@
 
         const pointer = { x: 0, y: 0, worldX: WORLD_WIDTH / 2, worldY: WORLD_HEIGHT / 2, active: false };
 
-        // --- ROBUST AUDIO SYSTEM ---
+        // --- AUDIO SYSTEM ---
         let audioCtx = null;
         let noiseBuffer = null;
         let audioUnlocked = false;
@@ -136,7 +142,6 @@
             
             audioCtx = new AudioContext();
             
-            // Play silent oscillator to unlock audio engine in browsers
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
             gain.gain.value = 0;
@@ -145,14 +150,13 @@
             osc.start(0);
             osc.stop(audioCtx.currentTime + 0.1);
 
-            // Generate noise buffer for plant rustling
             const bufferSize = audioCtx.sampleRate * 2.0; 
             noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
             const data = noiseBuffer.getChannelData(0);
             let lastOut = 0;
             for (let i = 0; i < bufferSize; i++) {
                 let white = Math.random() * 2 - 1;
-                lastOut = (lastOut + (0.02 * white)) / 1.02; // Deep brownian noise
+                lastOut = (lastOut + (0.02 * white)) / 1.02; 
                 data[i] = lastOut * 3; 
             }
 
@@ -163,11 +167,9 @@
             if (!audioUnlocked || audioCtx.state !== 'running') return;
             const now = audioCtx.currentTime;
             
-            // Throttle sound so it plays rhythmically with the tail
             if (now - lastSwimSoundTime < 0.5) return; 
             lastSwimSoundTime = now;
 
-            // Deep underwater swoosh using a low-frequency oscillator
             const osc = audioCtx.createOscillator();
             const gain = audioCtx.createGain();
             
@@ -176,7 +178,7 @@
             osc.frequency.exponentialRampToValueAtTime(10, now + 0.5);
 
             gain.gain.setValueAtTime(0, now);
-            gain.gain.linearRampToValueAtTime(0.5 * intensity, now + 0.2); // Noticeable volume
+            gain.gain.linearRampToValueAtTime(0.5 * intensity, now + 0.2); 
             gain.gain.exponentialRampToValueAtTime(0.01, now + 0.6);
             
             osc.connect(gain);
@@ -198,7 +200,7 @@
             osc.type = 'sine';
             const baseFreq = 300 + Math.random() * 300;
             osc.frequency.setValueAtTime(baseFreq, now);
-            osc.frequency.exponentialRampToValueAtTime(baseFreq + 400, now + 0.15); // Classic bloop curve
+            osc.frequency.exponentialRampToValueAtTime(baseFreq + 400, now + 0.15); 
             
             gain.gain.setValueAtTime(0, now);
             gain.gain.linearRampToValueAtTime(0.2, now + 0.02);
@@ -237,7 +239,6 @@
             noise.stop(now + 0.4);
         }
 
-
         // Resize Handling
         function resize() {
             width = canvas.width = window.innerWidth;
@@ -252,40 +253,46 @@
                 return Math.sin(val * frequency) * scale + Math.cos(val * frequency * 2.3) * (scale * 0.4) + Math.sin(val * frequency * 5.1) * (scale * 0.2);
             };
 
-            for (let x = 0; x <= shaftLeftX; x += 30) {
+            for (let x = 0; x <= shaftLeftX; x += 30)
                 terrainOutline.push({x: x, y: surfaceBaseY + getOffset(x, 70, 0.005), type: 'surface'});
-            }
-            for (let y = surfaceBaseY; y <= caveCeilingBaseY; y += 30) {
-                terrainOutline.push({x: shaftLeftX + getOffset(y, 40, 0.008), y: y, type: 'shaftLeft'});
-            }
-            for (let x = shaftLeftX; x >= caveLeftX; x -= 30) {
+            for (let y = surfaceBaseY; y <= caveCeilingBaseY; y += 30)
+                terrainOutline.push({x: shaftLeftX + getOffset(y, 40, 0.008), y: y, type: 'shaftL'});
+            for (let x = shaftLeftX; x >= caveLeftX; x -= 30)
                 terrainOutline.push({x: x, y: caveCeilingBaseY + getOffset(x, 80, 0.007), type: 'caveCeil'});
-            }
-            for (let y = caveCeilingBaseY; y <= caveFloorBaseY; y += 30) {
+            for (let y = caveCeilingBaseY; y <= caveFloorBaseY; y += 30)
                 terrainOutline.push({x: caveLeftX + getOffset(y, 60, 0.009), y: y, type: 'caveL'});
-            }
-            for (let x = caveLeftX; x <= caveRightX; x += 30) {
+            
+            // Middle floor
+            for (let x = caveLeftX; x <= deepShaftLeftX; x += 30)
                 terrainOutline.push({x: x, y: caveFloorBaseY + getOffset(x, 90, 0.006), type: 'caveFloor'});
-            }
-            for (let y = caveFloorBaseY; y >= caveCeilingBaseY; y -= 30) {
+            
+            // Drop down into Deep Trench
+            for (let y = caveFloorBaseY; y <= deepFloorBaseY; y += 30)
+                terrainOutline.push({x: deepShaftLeftX + getOffset(y, 50, 0.008), y: y, type: 'deepShaftL'});
+            
+            // Deep Floor
+            for (let x = deepShaftLeftX; x <= caveRightX; x += 30)
+                terrainOutline.push({x: x, y: deepFloorBaseY + getOffset(x, 70, 0.005), type: 'deepFloor'});
+            
+            // Right Wall
+            for (let y = deepFloorBaseY; y >= caveCeilingBaseY; y -= 30)
                 terrainOutline.push({x: caveRightX + getOffset(y, 60, 0.009), y: y, type: 'caveR'});
-            }
-            for (let x = caveRightX; x >= shaftRightX; x -= 30) {
+            
+            for (let x = caveRightX; x >= shaftRightX; x -= 30)
                 terrainOutline.push({x: x, y: caveCeilingBaseY + getOffset(x, 80, 0.007), type: 'caveCeil'});
-            }
-            for (let y = caveCeilingBaseY; y >= surfaceBaseY; y -= 30) {
-                terrainOutline.push({x: shaftRightX + getOffset(y, 40, 0.008), y: y, type: 'shaftRight'});
-            }
-            for (let x = shaftRightX; x <= WORLD_WIDTH; x += 30) {
+            for (let y = caveCeilingBaseY; y >= surfaceBaseY; y -= 30)
+                terrainOutline.push({x: shaftRightX + getOffset(y, 40, 0.008), y: y, type: 'shaftR'});
+            for (let x = shaftRightX; x <= WORLD_WIDTH; x += 30)
                 terrainOutline.push({x: x, y: surfaceBaseY + getOffset(x, 70, 0.005), type: 'surface'});
-            }
 
             populateLUT('surface', bounds.surface, true);
             populateLUT('caveCeil', bounds.caveCeil, true);
             populateLUT('caveFloor', bounds.caveFloor, true);
-            populateLUT('shaftLeft', bounds.shaftL, false);
-            populateLUT('shaftRight', bounds.shaftR, false);
+            populateLUT('deepFloor', bounds.deepFloor, true);
+            populateLUT('shaftL', bounds.shaftL, false);
+            populateLUT('shaftR', bounds.shaftR, false);
             populateLUT('caveL', bounds.caveL, false);
+            populateLUT('deepShaftL', bounds.deepShaftL, false);
             populateLUT('caveR', bounds.caveR, false);
         }
 
@@ -313,32 +320,29 @@
             }
         }
 
-        // --- NEW PHYSICS & COLLISION SYSTEM ---
+        // --- COLLISION ENGINE ---
         function inWater(x, y, r) {
             let px = Math.floor(Math.max(0, Math.min(WORLD_WIDTH, x)));
             let py = Math.floor(Math.max(0, Math.min(WORLD_HEIGHT, y)));
             
-            let surfY = bounds.surface[px];
-            let ceilY = bounds.caveCeil[px];
-            let floorY = bounds.caveFloor[px];
-            let sL = bounds.shaftL[py];
-            let sR = bounds.shaftR[py];
-            let cL = bounds.caveL[py];
-            let cR = bounds.caveR[py];
-
             if (x < r || x > WORLD_WIDTH - r || y < r || y > WORLD_HEIGHT - r) return false;
 
-            // 1. In open ocean
-            if (y < surfY - r) return true;
+            if (y < bounds.surface[px] - r) return true;
 
-            // 2. In vertical shaft
-            if (y >= surfY - r - 5 && y <= ceilY + r + 5) {
-                if (x > sL + r && x < sR - r) return true;
+            if (y >= bounds.surface[px] - r - 5 && y <= bounds.caveCeil[px] + r + 5) {
+                if (px >= shaftLeftX - 100 && px <= shaftRightX + 100) { 
+                    if (x > bounds.shaftL[py] + r && x < bounds.shaftR[py] - r) return true;
+                }
             }
 
-            // 3. In main cave body
+            let ceilY = bounds.caveCeil[px];
+            let floorY = (px < deepShaftLeftX) ? bounds.caveFloor[px] : bounds.deepFloor[px];
+            
             if (y > ceilY + r - 5 && y < floorY - r) {
-                if (x > cL + r && x < cR - r) return true;
+                let leftWallX = (y <= caveFloorBaseY) ? bounds.caveL[py] : bounds.deepShaftL[py];
+                let rightWallX = bounds.caveR[py];
+                
+                if (x > leftWallX + r && x < rightWallX - r) return true;
             }
 
             return false;
@@ -353,7 +357,6 @@
                 this.angle = 0;
                 
                 this.size = 15;
-                // Constant acceleration ensures steady speed
                 this.acceleration = 0.4; 
                 this.maxSpeed = 5; 
                 this.friction = 0.94; 
@@ -361,16 +364,19 @@
                 
                 this.tailAngle = 0;
                 this.finAngle = 0;
+                
+                // Variable to slide the eye from top to bottom locally
+                this.eyeSide = 1; 
             }
 
             update() {
-                // 1. Calculate Intent
+                // Movement logic
                 if (pointer.active) {
                     const dx = pointer.worldX - this.x;
                     const dy = pointer.worldY - this.y;
                     const dist = Math.hypot(dx, dy);
                     
-                    if (dist > 15) { // Only propel if pointer is not directly on top of fish
+                    if (dist > 15) { 
                         let targetAngle = Math.atan2(dy, dx);
                         let angleDiff = targetAngle - this.angle;
                         while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
@@ -378,13 +384,11 @@
                         
                         this.angle += angleDiff * this.turnSpeed;
 
-                        // Consistent forward thrust
                         this.vx += Math.cos(this.angle) * this.acceleration;
                         this.vy += Math.sin(this.angle) * this.acceleration;
                     }
                 }
 
-                // 2. Apply Friction & Clamp Speed
                 this.vx *= this.friction;
                 this.vy *= this.friction;
                 
@@ -394,27 +398,32 @@
                     this.vy = (this.vy / currentVel) * this.maxSpeed;
                 }
 
-                // 3. Robust Axis-Separated Collision (Prevents Teleporting)
+                // Physics & Wall Sliding
                 let r = this.size * 1.2;
                 let prevX = this.x;
                 let prevY = this.y;
 
                 this.x += this.vx;
                 if (!inWater(this.x, prevY, r)) {
-                    this.x = prevX; // Slide along X wall
+                    this.x = prevX; 
                     this.vx = 0;
                 }
 
                 this.y += this.vy;
                 if (!inWater(this.x, this.y, r)) {
-                    this.y = prevY; // Slide along Y wall
+                    this.y = prevY; 
                     this.vy = 0;
                 }
 
-                // 4. Animation & Audio
+                // Animation & Audio
                 const speedFactor = Math.hypot(this.vx, this.vy) / this.maxSpeed;
                 this.tailAngle = Math.sin(time * 0.4) * (0.2 + speedFactor * 0.5);
                 this.finAngle = Math.sin(time * 0.2 + Math.PI) * (0.1 + speedFactor * 0.2);
+                
+                // EYE SLIDE LOGIC: Slide the eye smoothly across the body so it is always on top visually
+                let cosA = Math.cos(this.angle);
+                let targetEyeSide = cosA >= 0 ? 1 : -1;
+                this.eyeSide += (targetEyeSide - this.eyeSide) * 0.15;
                 
                 if (speedFactor > 0.4 && pointer.active) {
                     playSwimSound(speedFactor);
@@ -435,10 +444,12 @@
                 ctx.translate(this.x, this.y);
                 ctx.rotate(this.angle);
 
+                // Body rendering
                 ctx.fillStyle = '#0a1128'; 
                 ctx.shadowColor = 'rgba(10, 17, 40, 0.9)';
                 ctx.shadowBlur = 20;
 
+                // Tail
                 ctx.save();
                 ctx.translate(-this.size * 1.5, 0);
                 ctx.rotate(this.tailAngle);
@@ -450,6 +461,7 @@
                 ctx.fill();
                 ctx.restore();
 
+                // Top Fin
                 ctx.save();
                 ctx.translate(0, -this.size * 0.8);
                 ctx.rotate(this.finAngle);
@@ -461,6 +473,7 @@
                 ctx.fill();
                 ctx.restore();
 
+                // Bottom Fin
                 ctx.save();
                 ctx.translate(0, this.size * 0.8);
                 ctx.rotate(-this.finAngle);
@@ -472,15 +485,19 @@
                 ctx.fill();
                 ctx.restore();
 
+                // Central Body Ellipse
                 ctx.beginPath();
                 ctx.ellipse(0, 0, this.size * 2, this.size, 0, 0, Math.PI * 2);
                 ctx.fill();
 
+                // Glowing Eye
                 ctx.fillStyle = 'rgba(168, 230, 207, 0.8)';
                 ctx.shadowColor = 'rgba(168, 230, 207, 1)';
                 ctx.shadowBlur = 8;
                 ctx.beginPath();
-                ctx.arc(this.size, -this.size * 0.3, this.size * 0.2, 0, Math.PI * 2);
+                // The eye smoothly shifts from local top (-Y) to local bottom (+Y)
+                // This guarantees it is always pointing to the visual top of the user's screen
+                ctx.arc(this.size, -this.size * 0.3 * this.eyeSide, this.size * 0.2, 0, Math.PI * 2);
                 ctx.fill();
 
                 ctx.restore();
@@ -592,8 +609,7 @@
                 this.life -= this.decay;
                 this.vx += Math.sin(time * 0.05 + this.y) * 0.02;
 
-                let px = Math.floor(Math.max(0, Math.min(WORLD_WIDTH, this.x)));
-                if (this.life <= 0 || this.y < bounds.caveCeil[px]) {
+                if (this.life <= 0 || !inWater(this.x, this.y, 0)) {
                     this.markedForDeletion = true;
                 }
             }
@@ -744,9 +760,8 @@
                 this.x += Math.sin(time * this.wobbleSpeed + this.offsetX) * this.wobbleAmount;
                 this.radius += 0.003;
                 
-                if (this.y < -50) this.markedForDeletion = true;
-                if (!inWater(this.x, this.y, 0)) {
-                     this.markedForDeletion = true; // Pop if it hits rock ceiling inside cave
+                if (this.y < -50 || !inWater(this.x, this.y, 0)) {
+                    this.markedForDeletion = true;
                 }
             }
 
@@ -851,14 +866,20 @@
             camera.x = player.x - width / 2;
             camera.y = player.y - height / 2;
 
+            function spawnFloorEcology(i, y) {
+                if (Math.random() > 0.4) rocks.push(new Rock(i, y, false));
+                if (Math.random() > 0.6) rocks.push(new Rock(i, y + 5, true));
+                if (Math.random() > 0.6) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, false, y));
+                if (Math.random() > 0.7) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, true, y));
+                if (Math.random() > 0.5) mushrooms.push(new Mushroom(i + Math.random() * 10 - 5, y));
+            }
+
             for (let i = 0; i < WORLD_WIDTH; i += 15) {
                 if (i > shaftLeftX - 30 && i < shaftRightX + 30) continue;
-
                 let y = bounds.surface[Math.floor(i)];
                 
                 if (Math.random() > 0.6) rocks.push(new Rock(i, y, false));
                 if (Math.random() > 0.8) rocks.push(new Rock(i, y + 5, true));
-
                 if (Math.random() > 0.2) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, false, y));
                 if (Math.random() > 0.3) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, true, y));
             }
@@ -870,29 +891,32 @@
                 if (Math.random() > 0.4) kelps.push(new Kelp(i + Math.random() * 40 - 20, true, y));
             }
 
-            for (let i = caveLeftX + 50; i < caveRightX - 50; i += 15) {
+            for (let i = caveLeftX + 50; i < deepShaftLeftX - 50; i += 15) {
                 let y = bounds.caveFloor[Math.floor(i)];
-
-                if (Math.random() > 0.4) rocks.push(new Rock(i, y, false));
-                if (Math.random() > 0.6) rocks.push(new Rock(i, y + 5, true));
-
-                if (Math.random() > 0.6) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, false, y));
-                if (Math.random() > 0.7) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, true, y));
-                if (Math.random() > 0.5) mushrooms.push(new Mushroom(i + Math.random() * 10 - 5, y));
+                spawnFloorEcology(i, y);
+            }
+            
+            for (let i = deepShaftLeftX + 50; i < caveRightX - 50; i += 15) {
+                let y = bounds.deepFloor[Math.floor(i)];
+                spawnFloorEcology(i, y);
             }
 
-            spawnMotes(70);
+            spawnMotes(90);
         }
 
         function spawnMotes(count) {
             for (let i = 0; i < count; i++) {
                 let x, y;
-                if (Math.random() > 0.3) {
+                let zone = Math.random();
+                if (zone > 0.6) {
                     x = Math.random() * (WORLD_WIDTH - 200) + 100;
                     y = Math.random() * (surfaceBaseY - 300) + 150;
-                } else {
-                    x = Math.random() * (caveRightX - caveLeftX - 100) + caveLeftX + 50;
+                } else if (zone > 0.3) {
+                    x = Math.random() * (deepShaftLeftX - caveLeftX - 100) + caveLeftX + 50;
                     y = Math.random() * (caveFloorBaseY - caveCeilingBaseY - 100) + caveCeilingBaseY + 50;
+                } else {
+                    x = Math.random() * (caveRightX - deepShaftLeftX - 100) + deepShaftLeftX + 50;
+                    y = Math.random() * (deepFloorBaseY - caveFloorBaseY - 100) + caveFloorBaseY + 50;
                 }
                 motes.push(new LightMote(x, y));
             }
@@ -925,16 +949,14 @@
 
             if (pointer.active && !hasMoved) {
                 hasMoved = true;
-                controlsHelp.style.opacity = '0';
             }
         }
 
-        // Ensure these capture the first click to unlock audio immediately
-        window.addEventListener('mousedown', handlePointerStart);
+        document.body.addEventListener('mousedown', handlePointerStart);
+        document.body.addEventListener('touchstart', handlePointerStart, {passive: false});
+
         window.addEventListener('mouseup', () => pointer.active = false);
         window.addEventListener('mousemove', (e) => { if(pointer.active) updatePointer(e); });
-        
-        window.addEventListener('touchstart', (e) => { handlePointerStart(e); }, {passive: false});
         window.addEventListener('touchend', (e) => { pointer.active = false; }, {passive: false});
         window.addEventListener('touchmove', (e) => { if(pointer.active) updatePointer(e); e.preventDefault(); }, {passive: false});
 
@@ -1006,11 +1028,12 @@
             if (Math.random() < 0.08) {
                 const spawnX = camera.x + Math.random() * width;
                 const spawnY = camera.y + height + 50;
+                
                 if (inWater(spawnX, spawnY, 0)) {
                     bubbles.push(new Bubble(spawnX, spawnY, Math.random() * 4 + 2));
                 }
             }
-            if (motes.length < 50 && Math.random() < 0.02) spawnMotes(1);
+            if (motes.length < 70 && Math.random() < 0.02) spawnMotes(1);
 
             player.update();
             
@@ -1025,7 +1048,6 @@
             motes.forEach(m => m.update());
             particles.forEach(p => p.update());
 
-            // Environmental Sound triggers based on speed
             if (Math.hypot(player.vx, player.vy) > 1.5) {
                 kelps.forEach(k => k.checkCollision(player.x, player.y));
                 grasses.forEach(g => g.checkCollision(player.x, player.y));
