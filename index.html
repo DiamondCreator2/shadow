@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Shadow Fish Explorer - Ultimate Edition</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+        }
+        
+        #gameCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        #uiLayer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.8);
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 24px;
+            font-weight: 300;
+            letter-spacing: 2px;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+        }
+
+        #scoreDisplay {
+            font-size: 18px;
+            margin-top: 5px;
+            text-shadow: 0 1px 3px rgba(0,0,0,0.5);
+        }
+
+        #controlsHelp {
+            position: absolute;
+            bottom: 40px;
+            width: 100%;
+            text-align: center;
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 18px;
+            letter-spacing: 1px;
+            pointer-events: none;
+            transition: opacity 1.5s ease-out;
+            text-shadow: 0 2px 6px rgba(0,0,0,0.9);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="uiLayer">
+        <h1>SHADOW FISH</h1>
+        <div id="scoreDisplay">Light Collected: 0</div>
+    </div>
+    
+    <div id="controlsHelp">Tap and drag to swim (Enables Audio)</div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const scoreDisplay = document.getElementById('scoreDisplay');
+        const controlsHelp = document.getElementById('controlsHelp');
+
+        // --- Game State & World ---
+        let width, height;
+        const WORLD_WIDTH = 4000;
+        const WORLD_HEIGHT = 3400; 
+        
+        const surfaceBaseY = 1800;
+        const shaftLeftX = 1800;
+        const shaftRightX = 2200;
+        const caveCeilingBaseY = 2400;
+        const caveFloorBaseY = 3100;
+        const caveLeftX = 800;
+        const caveRightX = 3200;
+
+        let score = 0;
+        let time = 0;
+        let hasMoved = false;
+
+        // Camera
+        const camera = { x: 0, y: 0, targetX: 0, targetY: 0, ease: 0.05 };
+
+        // Terrain Geometry
+        let terrainOutline = [];
+        const bounds = {
+            surface: new Float32Array(WORLD_WIDTH + 1).fill(surfaceBaseY),
+            caveCeil: new Float32Array(WORLD_WIDTH + 1).fill(caveCeilingBaseY),
+            caveFloor: new Float32Array(WORLD_WIDTH + 1).fill(caveFloorBaseY),
+            shaftL: new Float32Array(WORLD_HEIGHT + 1).fill(shaftLeftX),
+            shaftR: new Float32Array(WORLD_HEIGHT + 1).fill(shaftRightX),
+            caveL: new Float32Array(WORLD_HEIGHT + 1).fill(caveLeftX),
+            caveR: new Float32Array(WORLD_HEIGHT + 1).fill(caveRightX),
+        };
+
+        // Entities
+        let player;
+        let bubbles = [];
+        let kelps = [];
+        let grasses = [];
+        let rocks = [];
+        let motes = [];
+        let particles = [];
+        let mushrooms = [];
+        let spores = [];
+
+        const pointer = { x: 0, y: 0, worldX: WORLD_WIDTH / 2, worldY: WORLD_HEIGHT / 2, active: false };
+
+        // --- ROBUST AUDIO SYSTEM ---
+        let audioCtx = null;
+        let noiseBuffer = null;
+        let audioUnlocked = false;
+        let lastSwimSoundTime = 0;
+        let lastRustleTime = 0;
+        let lastBubbleTime = 0;
+
+        function unlockAudio() {
+            if (audioUnlocked) return;
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContext) return;
+            
+            audioCtx = new AudioContext();
+            
+            // Play silent oscillator to unlock audio engine in browsers
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            gain.gain.value = 0;
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start(0);
+            osc.stop(audioCtx.currentTime + 0.1);
+
+            // Generate noise buffer for plant rustling
+            const bufferSize = audioCtx.sampleRate * 2.0; 
+            noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = noiseBuffer.getChannelData(0);
+            let lastOut = 0;
+            for (let i = 0; i < bufferSize; i++) {
+                let white = Math.random() * 2 - 1;
+                lastOut = (lastOut + (0.02 * white)) / 1.02; // Deep brownian noise
+                data[i] = lastOut * 3; 
+            }
+
+            audioUnlocked = true;
+        }
+
+        function playSwimSound(intensity) {
+            if (!audioUnlocked || audioCtx.state !== 'running') return;
+            const now = audioCtx.currentTime;
+            
+            // Throttle sound so it plays rhythmically with the tail
+            if (now - lastSwimSoundTime < 0.5) return; 
+            lastSwimSoundTime = now;
+
+            // Deep underwater swoosh using a low-frequency oscillator
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(30 + intensity * 20, now);
+            osc.frequency.exponentialRampToValueAtTime(10, now + 0.5);
+
+            gain.gain.setValueAtTime(0, now);
+            gain.gain.linearRampToValueAtTime(0.5 * intensity, now + 0.2); // Noticeable volume
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.6);
+            
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            osc.start(now);
+            osc.stop(now + 0.6);
+        }
+
+        function playBubbleSound() {
+            if (!audioUnlocked || audioCtx.state !== 'running') return;
+            const now = audioCtx.currentTime;
+            if (now - lastBubbleTime < 0.1) return;
+            lastBubbleTime = now;
+            
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            
+            osc.type = 'sine';
+            const baseFreq = 300 + Math.random() * 300;
+            osc.frequency.setValueAtTime(baseFreq, now);
+            osc.frequency.exponentialRampToValueAtTime(baseFreq + 400, now + 0.15); // Classic bloop curve
+            
+            gain.gain.setValueAtTime(0, now);
+            gain.gain.linearRampToValueAtTime(0.2, now + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+            
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            osc.start(now);
+            osc.stop(now + 0.15);
+        }
+
+        function playPlantRustle() {
+            if (!audioUnlocked || audioCtx.state !== 'running' || !noiseBuffer) return;
+            const now = audioCtx.currentTime;
+            if (now - lastRustleTime < 0.25) return; 
+            lastRustleTime = now;
+
+            const noise = audioCtx.createBufferSource();
+            noise.buffer = noiseBuffer;
+            
+            const filter = audioCtx.createBiquadFilter();
+            filter.type = 'bandpass';
+            filter.frequency.value = 400 + Math.random() * 200; 
+            
+            const gain = audioCtx.createGain();
+            gain.gain.setValueAtTime(0, now);
+            gain.gain.linearRampToValueAtTime(0.15, now + 0.1); 
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4); 
+            
+            noise.connect(filter);
+            filter.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            noise.start(now);
+            noise.stop(now + 0.4);
+        }
+
+
+        // Resize Handling
+        function resize() {
+            width = canvas.width = window.innerWidth;
+            height = canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- Terrain Generation ---
+        function generateTerrain() {
+            const getOffset = (val, scale, frequency) => {
+                return Math.sin(val * frequency) * scale + Math.cos(val * frequency * 2.3) * (scale * 0.4) + Math.sin(val * frequency * 5.1) * (scale * 0.2);
+            };
+
+            for (let x = 0; x <= shaftLeftX; x += 30) {
+                terrainOutline.push({x: x, y: surfaceBaseY + getOffset(x, 70, 0.005), type: 'surface'});
+            }
+            for (let y = surfaceBaseY; y <= caveCeilingBaseY; y += 30) {
+                terrainOutline.push({x: shaftLeftX + getOffset(y, 40, 0.008), y: y, type: 'shaftLeft'});
+            }
+            for (let x = shaftLeftX; x >= caveLeftX; x -= 30) {
+                terrainOutline.push({x: x, y: caveCeilingBaseY + getOffset(x, 80, 0.007), type: 'caveCeil'});
+            }
+            for (let y = caveCeilingBaseY; y <= caveFloorBaseY; y += 30) {
+                terrainOutline.push({x: caveLeftX + getOffset(y, 60, 0.009), y: y, type: 'caveL'});
+            }
+            for (let x = caveLeftX; x <= caveRightX; x += 30) {
+                terrainOutline.push({x: x, y: caveFloorBaseY + getOffset(x, 90, 0.006), type: 'caveFloor'});
+            }
+            for (let y = caveFloorBaseY; y >= caveCeilingBaseY; y -= 30) {
+                terrainOutline.push({x: caveRightX + getOffset(y, 60, 0.009), y: y, type: 'caveR'});
+            }
+            for (let x = caveRightX; x >= shaftRightX; x -= 30) {
+                terrainOutline.push({x: x, y: caveCeilingBaseY + getOffset(x, 80, 0.007), type: 'caveCeil'});
+            }
+            for (let y = caveCeilingBaseY; y >= surfaceBaseY; y -= 30) {
+                terrainOutline.push({x: shaftRightX + getOffset(y, 40, 0.008), y: y, type: 'shaftRight'});
+            }
+            for (let x = shaftRightX; x <= WORLD_WIDTH; x += 30) {
+                terrainOutline.push({x: x, y: surfaceBaseY + getOffset(x, 70, 0.005), type: 'surface'});
+            }
+
+            populateLUT('surface', bounds.surface, true);
+            populateLUT('caveCeil', bounds.caveCeil, true);
+            populateLUT('caveFloor', bounds.caveFloor, true);
+            populateLUT('shaftLeft', bounds.shaftL, false);
+            populateLUT('shaftRight', bounds.shaftR, false);
+            populateLUT('caveL', bounds.caveL, false);
+            populateLUT('caveR', bounds.caveR, false);
+        }
+
+        function populateLUT(type, lut, isXAxis) {
+            let pts = terrainOutline.filter(p => p.type === type);
+            if(pts.length < 2) return;
+            if (isXAxis) pts.sort((a,b) => a.x - b.x);
+            else pts.sort((a,b) => a.y - b.y);
+
+            for (let i = 0; i < pts.length - 1; i++) {
+                let p1 = pts[i], p2 = pts[i+1];
+                if (isXAxis) {
+                    let startX = Math.floor(p1.x), endX = Math.floor(p2.x);
+                    if(startX > endX) { let temp = startX; startX = endX; endX = temp; }
+                    for (let x = Math.max(0, startX); x <= Math.min(lut.length - 1, endX); x++) {
+                        lut[x] = p1.y + ((x - p1.x) / (p2.x - p1.x || 1)) * (p2.y - p1.y);
+                    }
+                } else {
+                    let startY = Math.floor(p1.y), endY = Math.floor(p2.y);
+                    if(startY > endY) { let temp = startY; startY = endY; endY = temp; }
+                    for (let y = Math.max(0, startY); y <= Math.min(lut.length - 1, endY); y++) {
+                        lut[y] = p1.x + ((y - p1.y) / (p2.y - p1.y || 1)) * (p2.x - p1.x);
+                    }
+                }
+            }
+        }
+
+        // --- NEW PHYSICS & COLLISION SYSTEM ---
+        function inWater(x, y, r) {
+            let px = Math.floor(Math.max(0, Math.min(WORLD_WIDTH, x)));
+            let py = Math.floor(Math.max(0, Math.min(WORLD_HEIGHT, y)));
+            
+            let surfY = bounds.surface[px];
+            let ceilY = bounds.caveCeil[px];
+            let floorY = bounds.caveFloor[px];
+            let sL = bounds.shaftL[py];
+            let sR = bounds.shaftR[py];
+            let cL = bounds.caveL[py];
+            let cR = bounds.caveR[py];
+
+            if (x < r || x > WORLD_WIDTH - r || y < r || y > WORLD_HEIGHT - r) return false;
+
+            // 1. In open ocean
+            if (y < surfY - r) return true;
+
+            // 2. In vertical shaft
+            if (y >= surfY - r - 5 && y <= ceilY + r + 5) {
+                if (x > sL + r && x < sR - r) return true;
+            }
+
+            // 3. In main cave body
+            if (y > ceilY + r - 5 && y < floorY - r) {
+                if (x > cL + r && x < cR - r) return true;
+            }
+
+            return false;
+        }
+
+        class Fish {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = 0;
+                this.vy = 0;
+                this.angle = 0;
+                
+                this.size = 15;
+                // Constant acceleration ensures steady speed
+                this.acceleration = 0.4; 
+                this.maxSpeed = 5; 
+                this.friction = 0.94; 
+                this.turnSpeed = 0.12; 
+                
+                this.tailAngle = 0;
+                this.finAngle = 0;
+            }
+
+            update() {
+                // 1. Calculate Intent
+                if (pointer.active) {
+                    const dx = pointer.worldX - this.x;
+                    const dy = pointer.worldY - this.y;
+                    const dist = Math.hypot(dx, dy);
+                    
+                    if (dist > 15) { // Only propel if pointer is not directly on top of fish
+                        let targetAngle = Math.atan2(dy, dx);
+                        let angleDiff = targetAngle - this.angle;
+                        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+                        
+                        this.angle += angleDiff * this.turnSpeed;
+
+                        // Consistent forward thrust
+                        this.vx += Math.cos(this.angle) * this.acceleration;
+                        this.vy += Math.sin(this.angle) * this.acceleration;
+                    }
+                }
+
+                // 2. Apply Friction & Clamp Speed
+                this.vx *= this.friction;
+                this.vy *= this.friction;
+                
+                const currentVel = Math.hypot(this.vx, this.vy);
+                if (currentVel > this.maxSpeed) {
+                    this.vx = (this.vx / currentVel) * this.maxSpeed;
+                    this.vy = (this.vy / currentVel) * this.maxSpeed;
+                }
+
+                // 3. Robust Axis-Separated Collision (Prevents Teleporting)
+                let r = this.size * 1.2;
+                let prevX = this.x;
+                let prevY = this.y;
+
+                this.x += this.vx;
+                if (!inWater(this.x, prevY, r)) {
+                    this.x = prevX; // Slide along X wall
+                    this.vx = 0;
+                }
+
+                this.y += this.vy;
+                if (!inWater(this.x, this.y, r)) {
+                    this.y = prevY; // Slide along Y wall
+                    this.vy = 0;
+                }
+
+                // 4. Animation & Audio
+                const speedFactor = Math.hypot(this.vx, this.vy) / this.maxSpeed;
+                this.tailAngle = Math.sin(time * 0.4) * (0.2 + speedFactor * 0.5);
+                this.finAngle = Math.sin(time * 0.2 + Math.PI) * (0.1 + speedFactor * 0.2);
+                
+                if (speedFactor > 0.4 && pointer.active) {
+                    playSwimSound(speedFactor);
+                }
+
+                if (speedFactor > 0.2 && Math.random() < 0.05) {
+                    bubbles.push(new Bubble(
+                        this.x - Math.cos(this.angle) * this.size * 2,
+                        this.y - Math.sin(this.angle) * this.size * 2,
+                        Math.random() * 1.5 + 0.5
+                    ));
+                    if (Math.random() < 0.2) playBubbleSound(); 
+                }
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.angle);
+
+                ctx.fillStyle = '#0a1128'; 
+                ctx.shadowColor = 'rgba(10, 17, 40, 0.9)';
+                ctx.shadowBlur = 20;
+
+                ctx.save();
+                ctx.translate(-this.size * 1.5, 0);
+                ctx.rotate(this.tailAngle);
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.lineTo(-this.size * 1.6, -this.size * 0.9);
+                ctx.quadraticCurveTo(-this.size * 1.9, 0, -this.size * 1.6, this.size * 0.9);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+
+                ctx.save();
+                ctx.translate(0, -this.size * 0.8);
+                ctx.rotate(this.finAngle);
+                ctx.beginPath();
+                ctx.moveTo(this.size * 0.5, 0);
+                ctx.lineTo(-this.size * 1.2, -this.size * 0.7);
+                ctx.lineTo(-this.size * 0.8, 0);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+
+                ctx.save();
+                ctx.translate(0, this.size * 0.8);
+                ctx.rotate(-this.finAngle);
+                ctx.beginPath();
+                ctx.moveTo(this.size * 0.5, 0);
+                ctx.lineTo(-this.size * 0.6, this.size * 0.6);
+                ctx.lineTo(-this.size * 0.3, 0);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+
+                ctx.beginPath();
+                ctx.ellipse(0, 0, this.size * 2, this.size, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = 'rgba(168, 230, 207, 0.8)';
+                ctx.shadowColor = 'rgba(168, 230, 207, 1)';
+                ctx.shadowBlur = 8;
+                ctx.beginPath();
+                ctx.arc(this.size, -this.size * 0.3, this.size * 0.2, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.restore();
+            }
+        }
+
+        // --- Environment Classes ---
+
+        class Rock {
+            constructor(x, y, isForeground) {
+                this.x = x;
+                this.y = y;
+                this.isForeground = isForeground;
+                this.size = Math.random() * 25 + 15;
+                this.color = isForeground ? '#03070e' : '#010204';
+                
+                this.points = [];
+                let numPoints = Math.floor(Math.random() * 4) + 5; 
+                
+                for (let i = 0; i <= numPoints; i++) {
+                    let angle = Math.PI - (i / numPoints) * Math.PI; 
+                    let radius = this.size * (0.6 + Math.random() * 0.5);
+                    this.points.push({
+                        x: Math.cos(angle) * radius,
+                        y: -Math.sin(angle) * radius * (0.6 + Math.random() * 0.8) 
+                    });
+                }
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.moveTo(this.x + this.points[0].x, this.y + this.points[0].y);
+                for (let i = 1; i < this.points.length; i++) {
+                    ctx.lineTo(this.x + this.points[i].x, this.y + this.points[i].y);
+                }
+                ctx.closePath();
+                ctx.fill();
+                
+                if(this.isForeground) {
+                    ctx.strokeStyle = '#050a14';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+            }
+        }
+        
+        class Mushroom {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.height = Math.random() * 35 + 20;
+                this.width = Math.random() * 18 + 12;
+                this.hue = Math.random() > 0.5 ? 180 + Math.random() * 20 : 270 + Math.random() * 30;
+                this.pulseOffset = Math.random() * Math.PI * 2;
+                this.isForeground = Math.random() > 0.5;
+            }
+
+            update() {
+                if (Math.random() < 0.008) {
+                    spores.push(new Spore(this.x + (Math.random() - 0.5) * this.width, this.y - this.height, this.hue));
+                }
+            }
+
+            draw(ctx) {
+                const pulse = (Math.sin(time * 0.03 + this.pulseOffset) + 1) / 2;
+                const glowStrength = 15 + pulse * 15;
+
+                ctx.fillStyle = this.isForeground ? '#08171f' : '#040b10';
+                ctx.beginPath();
+                ctx.moveTo(this.x - 3, this.y);
+                ctx.quadraticCurveTo(this.x, this.y - this.height / 2, this.x - 2, this.y - this.height);
+                ctx.lineTo(this.x + 2, this.y - this.height);
+                ctx.quadraticCurveTo(this.x, this.y - this.height / 2, this.x + 3, this.y);
+                ctx.fill();
+
+                ctx.shadowColor = `hsl(${this.hue}, 100%, 60%)`;
+                ctx.shadowBlur = glowStrength;
+                
+                const light = 50 + pulse * 20;
+                ctx.fillStyle = `hsl(${this.hue}, 80%, ${light}%)`;
+
+                ctx.beginPath();
+                ctx.moveTo(this.x - this.width, this.y - this.height);
+                ctx.quadraticCurveTo(this.x, this.y - this.height - this.width * 1.2, this.x + this.width, this.y - this.height);
+                ctx.quadraticCurveTo(this.x, this.y - this.height + 5, this.x - this.width, this.y - this.height);
+                ctx.fill();
+
+                ctx.shadowBlur = 0; 
+            }
+        }
+
+        class Spore {
+            constructor(x, y, hue) {
+                this.x = x;
+                this.y = y;
+                this.hue = hue;
+                this.radius = Math.random() * 2 + 1;
+                this.vx = (Math.random() - 0.5) * 0.5;
+                this.vy = -Math.random() * 1.5 - 0.5;
+                this.life = 1.0;
+                this.decay = Math.random() * 0.005 + 0.002;
+                this.markedForDeletion = false;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= this.decay;
+                this.vx += Math.sin(time * 0.05 + this.y) * 0.02;
+
+                let px = Math.floor(Math.max(0, Math.min(WORLD_WIDTH, this.x)));
+                if (this.life <= 0 || this.y < bounds.caveCeil[px]) {
+                    this.markedForDeletion = true;
+                }
+            }
+
+            draw(ctx) {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = `hsla(${this.hue}, 100%, 70%, ${this.life})`;
+                ctx.shadowColor = `hsl(${this.hue}, 100%, 60%)`;
+                ctx.shadowBlur = 10 * this.life;
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        class TriangleGrass {
+            constructor(x, isForeground, baseY) {
+                this.x = x;
+                this.baseY = baseY;
+                this.width = Math.random() * 15 + 10;
+                this.height = Math.random() * 40 + 20; 
+                this.swaySpeed = Math.random() * 0.015 + 0.005;
+                this.swayOffset = Math.random() * Math.PI * 2;
+                this.isForeground = isForeground;
+                this.color = isForeground ? '#09241b' : '#04120e';
+            }
+            
+            checkCollision(px, py) {
+                if (Math.abs(px - (this.x + this.width/2)) < this.width && py > this.baseY - this.height && py < this.baseY + 10) {
+                    playPlantRustle();
+                }
+            }
+
+            draw(ctx) {
+                const sway = Math.sin(time * this.swaySpeed + this.swayOffset) * (this.height * 0.25);
+                const tipX = this.x + this.width / 2 + sway;
+                const tipY = this.baseY - this.height;
+
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.baseY); 
+                ctx.quadraticCurveTo(this.x + this.width / 4 + sway * 0.5, this.baseY - this.height / 2, tipX, tipY);
+                ctx.quadraticCurveTo(this.x + this.width * 0.75 + sway * 0.5, this.baseY - this.height / 2, this.x + this.width, this.baseY);
+                ctx.closePath();
+                ctx.fill();
+            }
+        }
+
+        class Kelp {
+            constructor(x, isForeground, baseY) {
+                this.baseX = x;
+                this.baseY = baseY;
+                this.segments = Math.floor(Math.random() * 8) + 10;
+                this.segmentLength = Math.random() * 30 + 30;
+                this.swaySpeed = Math.random() * 0.01 + 0.005;
+                this.swayOffset = Math.random() * Math.PI * 2;
+                this.isForeground = isForeground;
+                this.color = isForeground ? '#0c3324' : '#061c14';
+                this.thickness = isForeground ? 10 : 6;
+                this.totalHeight = this.segments * this.segmentLength;
+                
+                this.leaves = [];
+                for(let i = 0; i < this.segments; i++) {
+                    this.leaves.push({
+                        side: Math.random() > 0.5 ? 1 : -1,
+                        size: Math.random() * 20 + 15,
+                        angleOffset: Math.random() * 0.4 - 0.2,
+                        visible: Math.random() > 0.1 
+                    });
+                }
+            }
+            
+            checkCollision(px, py) {
+                if (Math.abs(px - this.baseX) < 40 && py > this.baseY - this.totalHeight && py < this.baseY + 10) {
+                    playPlantRustle();
+                }
+            }
+
+            draw(ctx) {
+                const joints = [{x: this.baseX, y: this.baseY, cpX: this.baseX, cpY: this.baseY}];
+                let currentX = this.baseX;
+                let currentY = this.baseY;
+
+                for (let i = 1; i <= this.segments; i++) {
+                    const swayFactor = (i / this.segments); 
+                    const sway = Math.sin(time * this.swaySpeed + this.swayOffset) * (80 * swayFactor);
+                    
+                    const nextX = this.baseX + sway;
+                    const nextY = currentY - this.segmentLength;
+                    const cpX = currentX;
+                    const cpY = currentY - this.segmentLength / 2;
+
+                    joints.push({x: nextX, y: nextY, cpX, cpY});
+                    currentX = nextX;
+                    currentY = nextY;
+                }
+
+                ctx.beginPath();
+                ctx.moveTo(joints[0].x, joints[0].y);
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                
+                for (let i = 1; i <= this.segments; i++) {
+                    ctx.lineWidth = this.thickness * (1 - (i / this.segments) * 0.8);
+                    ctx.strokeStyle = this.color;
+                    ctx.quadraticCurveTo(joints[i].cpX, joints[i].cpY, joints[i].x, joints[i].y);
+                }
+                ctx.stroke();
+
+                ctx.fillStyle = this.color;
+                for (let i = 1; i < this.segments; i++) {
+                    const leaf = this.leaves[i];
+                    if (!leaf.visible) continue;
+
+                    const p1 = joints[i-1];
+                    const p2 = joints[i];
+                    const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+
+                    ctx.save();
+                    ctx.translate(p2.x, p2.y);
+                    ctx.rotate(angle + (Math.PI / 2.5) * leaf.side + leaf.angleOffset);
+                    
+                    ctx.beginPath();
+                    ctx.moveTo(0, 0);
+                    ctx.quadraticCurveTo(leaf.size / 2, -leaf.size / 3, leaf.size, 0);
+                    ctx.quadraticCurveTo(leaf.size / 2, leaf.size / 3, 0, 0);
+                    ctx.fill();
+                    
+                    ctx.restore();
+                }
+            }
+        }
+
+        class Bubble {
+            constructor(x, y, radius) {
+                this.x = x;
+                this.y = y;
+                this.radius = radius;
+                this.speed = Math.random() * 1.0 + 0.2;
+                this.wobbleSpeed = Math.random() * 0.03 + 0.01;
+                this.wobbleAmount = Math.random() * 1.5 + 0.5;
+                this.offsetX = Math.random() * Math.PI * 2;
+                this.markedForDeletion = false;
+            }
+
+            update() {
+                this.y -= this.speed;
+                this.x += Math.sin(time * this.wobbleSpeed + this.offsetX) * this.wobbleAmount;
+                this.radius += 0.003;
+                
+                if (this.y < -50) this.markedForDeletion = true;
+                if (!inWater(this.x, this.y, 0)) {
+                     this.markedForDeletion = true; // Pop if it hits rock ceiling inside cave
+                }
+            }
+
+            draw(ctx) {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                
+                ctx.beginPath();
+                ctx.arc(this.x - this.radius * 0.3, this.y - this.radius * 0.3, this.radius * 0.2, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+                ctx.fill();
+            }
+        }
+
+        class LightMote {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.baseY = y;
+                this.radius = 6;
+                this.markedForDeletion = false;
+                this.floatOffset = Math.random() * Math.PI * 2;
+                this.hue = 45 + Math.random() * 20; 
+            }
+
+            update() {
+                this.y = this.baseY + Math.sin(time * 0.03 + this.floatOffset) * 12;
+                
+                const dx = this.x - player.x;
+                const dy = this.y - player.y;
+                const dist = Math.hypot(dx, dy);
+                
+                if (dist < player.size * 2 + this.radius) {
+                    this.collect();
+                }
+            }
+
+            collect() {
+                this.markedForDeletion = true;
+                score++;
+                scoreDisplay.innerText = `Light Collected: ${score}`;
+                for(let i=0; i<6; i++) particles.push(new Particle(this.x, this.y, this.hue));
+                playBubbleSound(); 
+            }
+
+            draw(ctx) {
+                const alpha = (Math.sin(time * 0.05 + this.floatOffset) + 1) / 2 * 0.4 + 0.6; 
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = `hsla(${this.hue}, 100%, 70%, ${alpha})`;
+                ctx.shadowColor = `hsl(${this.hue}, 100%, 70%)`;
+                ctx.shadowBlur = 12;
+                ctx.fill();
+                
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius * 0.4, 0, Math.PI * 2);
+                ctx.fillStyle = '#fff';
+                ctx.shadowBlur = 0;
+                ctx.fill();
+            }
+        }
+
+        class Particle {
+            constructor(x, y, hue) {
+                this.x = x;
+                this.y = y;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 2 + 0.5;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.life = 1.0;
+                this.decay = Math.random() * 0.02 + 0.01;
+                this.hue = hue;
+                this.size = Math.random() * 2.5 + 1;
+                this.markedForDeletion = false;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= this.decay;
+                if (this.life <= 0) this.markedForDeletion = true;
+            }
+            draw(ctx) {
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = `hsl(${this.hue}, 100%, 70%)`;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1.0;
+            }
+        }
+
+        // --- Initialization & Setup ---
+
+        function init() {
+            generateTerrain();
+
+            player = new Fish(WORLD_WIDTH / 2, surfaceBaseY - 500);
+            camera.x = player.x - width / 2;
+            camera.y = player.y - height / 2;
+
+            for (let i = 0; i < WORLD_WIDTH; i += 15) {
+                if (i > shaftLeftX - 30 && i < shaftRightX + 30) continue;
+
+                let y = bounds.surface[Math.floor(i)];
+                
+                if (Math.random() > 0.6) rocks.push(new Rock(i, y, false));
+                if (Math.random() > 0.8) rocks.push(new Rock(i, y + 5, true));
+
+                if (Math.random() > 0.2) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, false, y));
+                if (Math.random() > 0.3) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, true, y));
+            }
+
+            for (let i = 0; i < WORLD_WIDTH; i += 90) {
+                if (i > shaftLeftX - 60 && i < shaftRightX + 60) continue;
+                let y = bounds.surface[Math.floor(i)];
+                if (Math.random() > 0.2) kelps.push(new Kelp(i + Math.random() * 40 - 20, false, y));
+                if (Math.random() > 0.4) kelps.push(new Kelp(i + Math.random() * 40 - 20, true, y));
+            }
+
+            for (let i = caveLeftX + 50; i < caveRightX - 50; i += 15) {
+                let y = bounds.caveFloor[Math.floor(i)];
+
+                if (Math.random() > 0.4) rocks.push(new Rock(i, y, false));
+                if (Math.random() > 0.6) rocks.push(new Rock(i, y + 5, true));
+
+                if (Math.random() > 0.6) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, false, y));
+                if (Math.random() > 0.7) grasses.push(new TriangleGrass(i + Math.random() * 10 - 5, true, y));
+                if (Math.random() > 0.5) mushrooms.push(new Mushroom(i + Math.random() * 10 - 5, y));
+            }
+
+            spawnMotes(70);
+        }
+
+        function spawnMotes(count) {
+            for (let i = 0; i < count; i++) {
+                let x, y;
+                if (Math.random() > 0.3) {
+                    x = Math.random() * (WORLD_WIDTH - 200) + 100;
+                    y = Math.random() * (surfaceBaseY - 300) + 150;
+                } else {
+                    x = Math.random() * (caveRightX - caveLeftX - 100) + caveLeftX + 50;
+                    y = Math.random() * (caveFloorBaseY - caveCeilingBaseY - 100) + caveCeilingBaseY + 50;
+                }
+                motes.push(new LightMote(x, y));
+            }
+        }
+
+        // --- Input Handling ---
+
+        function handlePointerStart(e) {
+            unlockAudio();
+            pointer.active = true;
+            updatePointer(e);
+        }
+
+        function updatePointer(e) {
+            let clientX, clientY;
+            if (e.touches && e.touches.length > 0) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else if (!e.touches) {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            } else {
+                return;
+            }
+
+            pointer.x = clientX;
+            pointer.y = clientY;
+            pointer.worldX = pointer.x + camera.x;
+            pointer.worldY = pointer.y + camera.y;
+
+            if (pointer.active && !hasMoved) {
+                hasMoved = true;
+                controlsHelp.style.opacity = '0';
+            }
+        }
+
+        // Ensure these capture the first click to unlock audio immediately
+        window.addEventListener('mousedown', handlePointerStart);
+        window.addEventListener('mouseup', () => pointer.active = false);
+        window.addEventListener('mousemove', (e) => { if(pointer.active) updatePointer(e); });
+        
+        window.addEventListener('touchstart', (e) => { handlePointerStart(e); }, {passive: false});
+        window.addEventListener('touchend', (e) => { pointer.active = false; }, {passive: false});
+        window.addEventListener('touchmove', (e) => { if(pointer.active) updatePointer(e); e.preventDefault(); }, {passive: false});
+
+        // --- Drawing & Main Loop ---
+
+        function drawBackground() {
+            const gradient = ctx.createLinearGradient(0, 0, 0, height);
+            const depthTop = Math.max(0, Math.min(1, camera.y / WORLD_HEIGHT));
+            const depthBottom = Math.max(0, Math.min(1, (camera.y + height) / WORLD_HEIGHT));
+            
+            const surfaceTop = { r: 35, g: 140, b: 150 };
+            const surfaceBottom = { r: 12, g: 70, b: 110 };
+            const abyssTop = { r: 8, g: 20, b: 40 };
+            const abyssBottom = { r: 1, g: 3, b: 8 }; 
+
+            const r1 = Math.floor(surfaceTop.r + (abyssTop.r - surfaceTop.r) * depthTop);
+            const g1 = Math.floor(surfaceTop.g + (abyssTop.g - surfaceTop.g) * depthTop);
+            const b1 = Math.floor(surfaceTop.b + (abyssTop.b - surfaceTop.b) * depthTop);
+            
+            const r2 = Math.floor(surfaceBottom.r + (abyssBottom.r - surfaceBottom.r) * depthBottom);
+            const g2 = Math.floor(surfaceBottom.g + (abyssBottom.g - surfaceBottom.g) * depthBottom);
+            const b2 = Math.floor(surfaceBottom.b + (abyssBottom.b - surfaceBottom.b) * depthBottom);
+
+            gradient.addColorStop(0, `rgb(${r1}, ${g1}, ${b1})`);
+            gradient.addColorStop(1, `rgb(${r2}, ${g2}, ${b2})`);
+
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, width, height);
+
+            if (camera.y < surfaceBaseY * 0.6) {
+                ctx.save();
+                ctx.globalAlpha = 0.04 * (1 - (camera.y / (surfaceBaseY * 0.6)));
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.moveTo(width * 0.1 - camera.x * 0.1, 0);
+                ctx.lineTo(width * 0.7 - camera.x * 0.1, 0);
+                ctx.lineTo(width * 0.9 - camera.x * 0.2, height);
+                ctx.lineTo(width * 0.2 - camera.x * 0.2, height);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function drawCaveTerrain() {
+            ctx.fillStyle = '#02050a'; 
+            ctx.beginPath();
+            
+            if (terrainOutline.length > 0) {
+                ctx.moveTo(terrainOutline[0].x, terrainOutline[0].y);
+                for (let i = 1; i < terrainOutline.length; i++) {
+                    ctx.lineTo(terrainOutline[i].x, terrainOutline[i].y);
+                }
+            }
+            ctx.lineTo(WORLD_WIDTH, WORLD_HEIGHT);
+            ctx.lineTo(0, WORLD_HEIGHT);
+            ctx.closePath();
+            
+            ctx.lineWidth = 12;
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = '#050a14'; 
+            ctx.stroke();
+            
+            ctx.fill();
+        }
+
+        function gameLoop() {
+            time++;
+            
+            if (Math.random() < 0.08) {
+                const spawnX = camera.x + Math.random() * width;
+                const spawnY = camera.y + height + 50;
+                if (inWater(spawnX, spawnY, 0)) {
+                    bubbles.push(new Bubble(spawnX, spawnY, Math.random() * 4 + 2));
+                }
+            }
+            if (motes.length < 50 && Math.random() < 0.02) spawnMotes(1);
+
+            player.update();
+            
+            if (pointer.active) {
+                pointer.worldX = pointer.x + camera.x;
+                pointer.worldY = pointer.y + camera.y;
+            }
+
+            mushrooms.forEach(m => m.update());
+            spores.forEach(s => s.update());
+            bubbles.forEach(b => b.update());
+            motes.forEach(m => m.update());
+            particles.forEach(p => p.update());
+
+            // Environmental Sound triggers based on speed
+            if (Math.hypot(player.vx, player.vy) > 1.5) {
+                kelps.forEach(k => k.checkCollision(player.x, player.y));
+                grasses.forEach(g => g.checkCollision(player.x, player.y));
+            }
+
+            spores = spores.filter(s => !s.markedForDeletion);
+            bubbles = bubbles.filter(b => !b.markedForDeletion);
+            motes = motes.filter(m => !m.markedForDeletion);
+            particles = particles.filter(p => !p.markedForDeletion);
+
+            camera.targetX = player.x - width / 2;
+            camera.targetY = player.y - height / 2;
+            camera.targetX = Math.max(0, Math.min(WORLD_WIDTH - width, camera.targetX));
+            camera.targetY = Math.max(0, Math.min(WORLD_HEIGHT - height, camera.targetY));
+
+            camera.x += (camera.targetX - camera.x) * camera.ease;
+            camera.y += (camera.targetY - camera.y) * camera.ease;
+
+            drawBackground();
+
+            ctx.save();
+            ctx.translate(-camera.x, -camera.y);
+
+            drawCaveTerrain();
+
+            kelps.filter(k => !k.isForeground).forEach(k => {
+                if (k.baseX > camera.x - 200 && k.baseX < camera.x + width + 200) k.draw(ctx);
+            });
+            rocks.filter(r => !r.isForeground).forEach(r => {
+                if (r.x > camera.x - 100 && r.x < camera.x + width + 100) r.draw(ctx);
+            });
+            grasses.filter(g => !g.isForeground).forEach(g => {
+                if (g.x > camera.x - 50 && g.x < camera.x + width + 50) g.draw(ctx);
+            });
+            mushrooms.filter(m => !m.isForeground).forEach(m => {
+                if (m.x > camera.x - 100 && m.x < camera.x + width + 100) m.draw(ctx);
+            });
+
+            motes.forEach(m => {
+                if (m.x > camera.x - 50 && m.x < camera.x + width + 50 && m.y > camera.y - 50 && m.y < camera.y + height + 50) m.draw(ctx);
+            });
+            spores.forEach(s => s.draw(ctx));
+            bubbles.forEach(b => {
+                if (b.x > camera.x - 50 && b.x < camera.x + width + 50 && b.y > camera.y - 50 && b.y < camera.y + height + 50) b.draw(ctx);
+            });
+            particles.forEach(p => p.draw(ctx));
+
+            player.draw(ctx);
+
+            kelps.filter(k => k.isForeground).forEach(k => {
+                 if (k.baseX > camera.x - 200 && k.baseX < camera.x + width + 200) k.draw(ctx);
+            });
+            rocks.filter(r => r.isForeground).forEach(r => {
+                if (r.x > camera.x - 100 && r.x < camera.x + width + 100) r.draw(ctx);
+            });
+            grasses.filter(g => g.isForeground).forEach(g => {
+                if (g.x > camera.x - 50 && g.x < camera.x + width + 50) g.draw(ctx);
+            });
+            mushrooms.filter(m => m.isForeground).forEach(m => {
+                if (m.x > camera.x - 100 && m.x < camera.x + width + 100) m.draw(ctx);
+            });
+
+            ctx.restore();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        init();
+        requestAnimationFrame(gameLoop);
+
+    </script>
+</body>
+</html>
+
